@@ -1220,10 +1220,12 @@ function displayRows(){
    ========================================================================== */
 function ingest(parsed,fit){
   const headers = parsed.meta.fields ? parsed.meta.fields.slice() : Object.keys(parsed.data[0]||{});
+  const pending = pendingRows();                       // unsaved work, carried over below
+  const oldIds = new Map(state.rows.filter(r=>r._rid!=null).map(r=>[r._rid,r._id]));
   state.headers = headers;
   state.rows = parsed.data
     .filter(r=>Object.values(r).some(v=>String(v).trim()!==''))
-    .map(r=>{ const o={_id:uid()}; if(r._rid!=null) o._rid=r._rid; headers.forEach(h=>o[h]=r[h]??''); return o; });
+    .map(r=>{ const o={_id:oldIds.get(r._rid)||uid()}; if(r._rid!=null) o._rid=r._rid; headers.forEach(h=>o[h]=r[h]??''); return o; });
   autoMap();
   // the map_latest date column exports as a Sheets serial (e.g. 46193); turn it
   // into a real yyyy-mm-dd for display, sorting, and the write-back match key
@@ -1231,15 +1233,92 @@ function ingest(parsed,fit){
   // freeze each row's original key BEFORE any edits, so write-back matches the
   // correct Sightings row even if the user later edits the date or coordinates
   state.rows.forEach(snapshotKey);
+  const lost=mergePending(pending);
   computeLatest();   // determine each specimen's most-recent sighting for the map & Specimens tab
-  refreshIsolate();  // keep an isolated specimen isolated across a reload (rows get new _ids)
-  state.dirty.clear();
+  refreshIsolate();  // keep an isolated specimen isolated across a reload
   if(state.map.date) state.sort={col:state.map.date,dir:-1}; // newest first by default
   initTimeWindow();
   renderAll(); persist(); updateSaveBar();
-  toast(`Loaded ${state.rows.length} sightings`);
+  toast(lost ? `${lost} unsaved ${lost===1?'edit was':'edits were'} dropped: the sighting has been deleted`
+    : `Loaded ${state.rows.length} sightings`+(state.dirty.size?` · ${state.dirty.size} still unsaved`:''));
   if(fit!==false) fitToData();
 }
+/* ---- UNSAVED WORK ----
+   Rows in state.dirty hold edits, or whole new sightings (no _rid), that the
+   database has not confirmed. They survive reloads (mergePending) and closing the
+   page (PENDING_KEY in localStorage) until a save succeeds. */
+const PENDING_KEY='wsd_pending';
+const API_COLS=['sighting_id','date','specimen_id','sex','eggs','count','depth_m','lat','lon','site','observer','position_source','notes','waiting_ss_id'];
+function pendingRows(){ return state.rows.filter(r=>state.dirty.has(r._id)); }
+// what still has to be sent: every filled column of a new row, only the changed ones of an existing row
+function unsavedVals(r){
+  const vals={}, orig=r._orig||{};
+  API_COLS.forEach(c=>{ if(!state.headers.includes(c)) return;
+    const cur=String(r[c]??''), was=String(orig[c]??'');
+    if(r._rid==null ? cur!=='' : cur!==was) vals[c]=cur; });
+  return vals;
+}
+// put unsaved work back on top of freshly loaded rows; returns how many edits had no row left to go on
+function mergePending(pending){
+  const byRid=new Map(state.rows.map(r=>[r._rid,r]));
+  let lost=0;
+  state.dirty=new Set();
+  pending.forEach(p=>{
+    if(p._rid==null){ state.rows.push(p); state.dirty.add(p._id); return; }
+    const vals=unsavedVals(p), row=byRid.get(p._rid);
+    if(!Object.keys(vals).length) return;
+    if(!row){ lost++; return; }
+    Object.assign(row,vals);
+    if(Object.keys(unsavedVals(row)).length) state.dirty.add(row._id);
+  });
+  return lost;
+}
+let pendingStored=false, pendingAtRisk=false;
+function persistPending(){
+  const rows=pendingRows();
+  if(!rows.length && !pendingStored) return;           // nothing of ours to clear (another tab may have some)
+  try{
+    if(rows.length) localStorage.setItem(PENDING_KEY,JSON.stringify(rows.map(({_marker,_leg,_sending,...r})=>r)));
+    else localStorage.removeItem(PENDING_KEY);
+    pendingStored=rows.length>0; pendingAtRisk=false;
+  }catch(e){ pendingAtRisk=rows.length>0; }
+}
+// at start-up: bring back unsaved work from the last visit, before the first load
+function loadPending(){
+  try{
+    const rows=JSON.parse(localStorage.getItem(PENDING_KEY)||'[]');
+    if(!rows.length) return;
+    state.rows=rows; state.dirty=new Set(rows.map(r=>r._id)); pendingStored=true;
+  }catch(e){}
+}
+// only when the browser refused to store the unsaved work
+window.addEventListener('beforeunload',e=>{ if(pendingAtRisk&&state.dirty.size){ e.preventDefault(); e.returnValue=''; } });
+
+/* Send a new sighting. The reply can be lost after the database has stored it, so
+   what was sent is remembered and claimStored() looks for it before any retry. */
+function createRow(r,vals){
+  r._sent=vals; r._sending=true;
+  if(r._known==null) r._known=Math.max(0,...state.rows.map(x=>x._rid||0));
+  persist();
+  return api('/sightings',{method:'POST',body:{record:vals}})
+    .then(d=>confirmCreated(r,d.row))
+    .finally(()=>{ r._sending=false; });
+}
+function confirmCreated(r,stored){
+  r._rid=stored._rid;
+  r._orig=Object.assign({},r._orig,Object.fromEntries(API_COLS.map(c=>[c,r._sent[c]??''])));
+  // another waiting sighting with the same details must not claim this one
+  pendingRows().forEach(p=>{ if(p!==r&&p._rid==null) (p._taken=p._taken||[]).push(stored._rid); });
+  settle(r);
+}
+function claimStored(r,stored){
+  const hit=stored.find(d=>d._rid>r._known && !(r._taken||[]).includes(d._rid)
+    && Object.entries(r._sent).every(([c,v])=>String(v??'').trim()===''||String(d[c]??'')===String(v).trim()));
+  if(hit) confirmCreated(r,hit);
+}
+// a row stops being unsaved only if it wasn't edited again while the save was on its way
+function settle(r){ if(!Object.keys(unsavedVals(r)).length) state.dirty.delete(r._id); }
+
 function fitToData(){
   const pts=state.rows.map(r=>[parseFloat(r[state.map.lat]),parseFloat(r[state.map.lng])]).filter(p=>isFinite(p[0])&&isFinite(p[1]));
   if(pts.length>1) map.fitBounds(pts,{padding:[40,40],maxZoom:15});
@@ -2368,11 +2447,12 @@ function commitSighting(){
   if(!rec.date){ toast('Add a date first'); $('smDate').focus(); return; }
   appendLocalRow(rec);                       // optimistic — pin shows immediately
   const local=state.rows[state.rows.length-1];
+  state.dirty.add(local._id);                // unsaved until the database confirms it
   closeSighting();
-  api('/sightings',{method:'POST',body:{record:toApiRecord(rec)}})
-    .then(d=>{ toast('Saved'); if(local) local._rid=d.row._rid; loadFromSheet(true).catch(()=>{}); })
-    .catch(e=>{ if(local) markDirty(local._id);   // keep it flagged so "Save changes" retries it
-                toast('Not saved yet — '+(e.auth?'log in again':'will retry when you press Save')); });
+  createRow(local,toApiRecord(rec))
+    .then(()=>{ updateSaveBar(); persist(); toast('Saved'); loadFromSheet(true).catch(()=>{}); })
+    .catch(e=>{ updateSaveBar(); persist();
+                toast('Not saved yet — '+(e.auth?'log in again, then press Save':'kept on this device, press Save to retry')); });
 }
 
 /* ============================================================================
@@ -2385,8 +2465,8 @@ let emRowId=null;
 // map a stored sex cell to a select option, and back
 function sexToOption(v){
   const s=String(v??'').trim().toUpperCase();
+  if(s==='F'||/FEMALE/.test(s)) return 'Female';   // before MALE: "FEMALE" contains "MALE"
   if(s==='M'||/MALE/.test(s)) return 'Male';
-  if(s==='F'||/FEMALE/.test(s)) return 'Female';
   if(s==='J'||/JUV/.test(s)) return 'Juvenile';
   if(s==='') return 'Unknown';
   return 'Unknown';
@@ -2452,7 +2532,7 @@ function applyEdit(){
   setCol(state.map.lat,      $('emLat').value.trim());
   setCol(state.map.lng,      $('emLng').value.trim());
   if(editDraft.marker && state.map.position) row[state.map.position]='estimated (map)';  // pin was dragged
-  setCol(state.map.sex,      $('emSex').value);
+  if($('emSex').value!==sexToOption(row[state.map.sex])) setCol(state.map.sex, $('emSex').value);   // only when changed
   setCol(state.map.eggs,     $('emEggs').checked?'Y':'');
   setCol(state.map.waiting,  waiting?'Y':'');
 
@@ -2731,7 +2811,7 @@ function updateSaveBar(){
   document.getElementById('saveCount').textContent=n;
   bar.classList.toggle('show', n>0);
 }
-function changedRows(){ return state.rows.filter(r=>state.dirty.has(r._id)); }
+function changedRows(){ return pendingRows().filter(r=>!r._sending); }   // not the ones already on their way
 
 /* after edits stop for a moment, prompt to confirm before anything is saved.
    set CONFIG.autoConfirm=false to instead use only the manual "Save changes" bar. */
@@ -2780,32 +2860,36 @@ function doSave(){
   const rows=changedRows();
   closeSave();
   if(!rows.length) return;
-  // each edited row: PATCH only the columns that changed since load (by column name);
-  // a row that never reached the database (no _rid) is created instead
-  const API_COLS=['sighting_id','date','specimen_id','sex','eggs','count','depth_m','lat','lon','site','observer','position_source','notes','waiting_ss_id'];
-  const jobs=rows.map(r=>{
-    const vals={};
-    API_COLS.forEach(c=>{ if(!state.headers.includes(c)) return;
-      const cur=String(r[c]??''), was=String((r._orig||{})[c]??'');
-      if(r._rid==null ? cur!=='' : cur!==was) vals[c]=cur; });
-    if(!Object.keys(vals).length) return Promise.resolve({id:r._id,skip:true});
-    const p = r._rid!=null
-      ? api('/sightings/'+r._rid,{method:'PATCH',body:{values:vals}})
-      : api('/sightings',{method:'POST',body:{record:vals}});
-    return p.then(()=>({id:r._id,ok:true}),e=>({id:r._id,ok:false,err:e}));
-  });
   toast(`Saving ${rows.length} ${rows.length===1?'row':'rows'}…`);
-  Promise.all(jobs).then(res=>{
-    const ok=res.filter(x=>x.ok||x.skip), bad=res.filter(x=>x.ok===false);
-    ok.forEach(x=>state.dirty.delete(x.id));
-    updateSaveBar(); renderGrid();
+  saveRows(rows).then(res=>{
+    const ok=res.filter(x=>x.ok), bad=res.filter(x=>!x.ok);
+    updateSaveBar(); renderGrid(); persist();
     if(bad.length){
       const e=bad[0].err; toast(`Saved ${ok.length}, ${bad.length} failed — ${e.auth?'log in again':e.message}. Unsaved rows stay flagged.`);
     } else {
       toast(`Saved ${ok.length} ${ok.length===1?'row':'rows'}`);
     }
-    if(ok.some(x=>x.ok)) loadFromSheet(true).catch(()=>{});   // reload so is_resight etc. are fresh
+    if(ok.some(x=>x.sent)) loadFromSheet(true).catch(()=>{});   // reload so is_resight etc. are fresh
   });
+}
+// Existing rows: PATCH only the columns changed since load. New rows go one at a
+// time, because the server numbers each sighting from the highest one so far.
+async function saveRows(rows){
+  const attempt=async(r,job)=>{ try{ return {ok:true,sent:await job(r)}; }catch(err){ return {ok:false,err}; } };
+  const patch=async r=>{
+    const vals=unsavedVals(r), sent=Object.keys(vals).length>0;
+    if(sent){ await api('/sightings/'+r._rid,{method:'PATCH',body:{values:vals}}); Object.assign(r._orig,vals); }
+    settle(r); return sent;
+  };
+  const create=async r=>{
+    if(r._sent) claimStored(r,(await api('/sightings')).rows);   // an earlier try may have got through
+    if(r._rid!=null) await patch(r); else await createRow(r,unsavedVals(r));
+    return true;
+  };
+  const fresh=rows.filter(r=>r._rid==null);
+  const res=await Promise.all(rows.filter(r=>r._rid!=null).map(r=>attempt(r,patch)));
+  for(const r of fresh) res.push(await attempt(r,create));
+  return res;
 }
 document.getElementById('svCancel').addEventListener('click',closeSave);
 document.getElementById('svConfirm').addEventListener('click',doSave);
@@ -2896,6 +2980,7 @@ function onTimeWindowChange(){
   });
 })();
 function persist(){
+  persistPending();
   try{ localStorage.setItem('wsd_editor',JSON.stringify({
     headers:state.headers, map:state.map, sort:state.sort,
     colOrder:state.colOrder, colWidth:state.colWidth, dirty:[...state.dirty],
@@ -2914,10 +2999,11 @@ function restore(){
       if(typeof s.showPins==='boolean') state.showPins=s.showPins;
       if(s.colonyRadius) state.colonyRadius=s.colonyRadius;
       if(s.labelOpts) state.labelOpts=Object.assign(state.labelOpts,s.labelOpts);
-      state.rows=s.rows.map(r=>({_id:r._id||uid(),...r}));
+      const pending=pendingRows(), waiting=new Set(pending.map(r=>r._id));
+      // unsaved rows come from loadPending(), which has the full record; the cache supplies the rest
+      state.rows=s.rows.map(r=>({_id:r._id||uid(),...r})).filter(r=>!waiting.has(r._id)).concat(pending);
       state.rows.forEach(r=>{ if(!r._key||!r._orig) snapshotKey(r); });
       computeLatest();   // cached rows still need latest-per-specimen for the map
-      if(s.dirty && state.rows.every(r=>r._rid!=null)) state.dirty=new Set(s.dirty);   // pre-database cache: never re-send
       if(window.syncSdCtl) syncSdCtl();
       initTimeWindow();
       renderAll(); updateSaveBar(); return true;
@@ -3046,6 +3132,7 @@ let booted=false;
 function bootApp(){
   if(booted) return; booted=true;
   renderEmpty();
+  loadPending();
   loadFromSheet(true).catch(err=>{
     console.warn('Online load failed, falling back to cache:',err);
     const cached=restore();
