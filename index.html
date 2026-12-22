@@ -1559,7 +1559,8 @@ function refreshMarker(row){
   const spread=(Math.abs(dLat-lat)>1e-9||Math.abs(dLng-lng)>1e-9);
   const sel=row._id===state.selId || (state.specSel&&state.specSel.has(row._id));
   const emph=state.domIds&&state.domIds.has(row._id);   // pin inside a sex-dominant colony
-  const perm=anyLabelOpt(), txt=perm?pinLabel(row):labelFor(row);
+  const perm=anyLabelOpt(), stackT=state.stackTxt&&state.stackTxt[row._id];
+  const txt=stackT||(perm?pinLabel(row):labelFor(row));
   // PINS HIDDEN: skip the dot/teardrop. If a label field is on, still drop the
   // label at the location (anchored to an invisible marker) for a clean map.
   if(!state.showPins){
@@ -1573,7 +1574,7 @@ function refreshMarker(row){
   }
   // faint leader line from the offset pin back to the real location
   if(spread){
-    row._leg=L.polyline([[lat,lng],[dLat,dLng]],{color:'#7fb3cc',weight:1,opacity:.5,interactive:false,dashArray:'2,2'});
+    row._leg=L.polyline([[lat,lng],[dLat,dLng]],{color:'#cfe8f3',weight:1.5,opacity:.8,interactive:false,dashArray:'2,2'});
     row._leg.addTo(state.markerLayer);
   }
   let m;
@@ -1596,7 +1597,16 @@ function refreshMarker(row){
   }
   m.addTo(state.markerLayer); row._marker=m;
 }
-function renderMarkers(){ state.markerLayer.clearLayers(); state.spider=computeSpiderOffsets(); state.rows.forEach(r=>{r._marker=null;r._leg=null;refreshMarker(r);}); renderHeat(); }
+function renderMarkers(){ state.markerLayer.clearLayers(); state.spider=computeSpiderOffsets(); state.rows.forEach(r=>{r._marker=null;r._leg=null;refreshMarker(r);}); renderSpiderCentres(); renderHeat(); }
+// a dashed ring around pins stacked on the same spot (hover lists them)
+function renderSpiderCentres(){
+  if(!state.showPins||!state.spiderCentres) return;
+  state.spiderCentres.forEach(c=>{
+    L.circleMarker([c.lat,c.lng],{radius:12,color:'#ffffff',weight:2,dashArray:'3,3',fill:true,fillOpacity:0})
+      .bindTooltip(`<b>${c.n} sightings at this exact spot</b><br>${c.names.join('<br>')}`,{direction:'right',offset:[12,0]})
+      .addTo(state.markerLayer);
+  });
+}
 
 /* ---- COLONIES: cluster mapped sightings within state.colonyRadius metres ---- */
 function haversine(a,b){
@@ -1622,25 +1632,13 @@ function computeSpiderOffsets(){
     g.items.push(p);
   });
   const offsets={};   // row._id -> {lat,lng} display position
-  const z=map.getZoom();
-  groups.forEach(g=>{
-    if(g.items.length<2){ offsets[g.items[0].r._id]={lat:g.items[0].lat,lng:g.items[0].lng}; return; }
-    // arrange on one or more concentric rings around the shared centre
-    const centre=map.project([g.lat,g.lng],z);
-    const n=g.items.length;
-    const baseR=40;                 // px radius of the first ring (wider so overlapping pins separate clearly)
-    const perRing=8;                // pins per ring before stepping outward
-    g.items.forEach((it,i)=>{
-      const ring=Math.floor(i/perRing);
-      const inRing=Math.min(perRing,n-ring*perRing);
-      const idx=i-ring*perRing;
-      const rad=baseR+ring*32;
-      const ang=(2*Math.PI*idx/inRing) - Math.PI/2;   // start at top
-      const px=L.point(centre.x+rad*Math.cos(ang), centre.y+rad*Math.sin(ang));
-      const ll=map.unproject(px,z);
-      offsets[it.r._id]={lat:ll.lat,lng:ll.lng};
-    });
-  });
+  state.spiderCentres=groups.filter(g=>g.items.length>1).map(g=>({lat:g.lat,lng:g.lng,n:g.items.length,
+    names:g.items.map(it=>labelFor(it.r))}));
+  // NO fanning (owner rule, Dec 2026): every pin stays on its true coordinates.
+  // Pins at the same spot are stacked; renderSpiderCentres() rings the stack instead.
+  groups.forEach(g=>g.items.forEach(it=>{ offsets[it.r._id]={lat:it.lat,lng:it.lng}; }));
+  state.stackTxt={};   // row._id -> combined label for pins stacked on one spot
+  groups.forEach(g=>{ if(g.items.length<2) return; const lf=anyLabelOpt()?pinLabel:labelFor; const t=[...new Set(g.items.map(it=>lf(it.r)).filter(Boolean))].join(' · '); g.items.forEach(it=>{ state.stackTxt[it.r._id]=t; }); });
   return offsets;
 }
 // single-link clustering: any two points within the radius join the same colony
