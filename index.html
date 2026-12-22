@@ -157,6 +157,18 @@ table.grid{border-collapse:separate;border-spacing:0;width:100%;font-size:11.5px
 .bathy-ctl .lrow{display:flex;align-items:center;gap:7px;margin-top:5px;font-size:10.5px;color:var(--sand);text-transform:none;letter-spacing:0}
 .bathy-ctl .lsw{width:11px;height:11px;border-radius:2px;flex:none;border:1px solid rgba(255,255,255,.3)}
 
+/* ruler (measure distance) */
+.ruler-ctl{position:relative}
+.ruler-ctl a{display:flex!important;align-items:center;justify-content:center;background:rgba(14,44,60,.92)!important;color:var(--sand)!important}
+.ruler-ctl a.on{background:#19e3ff!important;color:#06202c!important}
+.ruler-box{position:absolute;left:38px;top:0;min-width:170px;white-space:nowrap;background:rgba(14,44,60,.92);border:1px solid var(--line);border-radius:7px;padding:6px 10px;font-family:var(--ui);font-size:12px;color:var(--sand);font-variant-numeric:tabular-nums;box-shadow:0 2px 8px rgba(0,0,0,.4)}
+.ruler-box b{font-size:14px;color:#19e3ff}
+.ruler-box span{color:var(--faint)}
+.ruler-box .ruler-tip{font-size:10.5px}
+.ruler-leg{background:rgba(6,32,44,.85)!important;border:1px solid #19e3ff!important;color:#e8fbff!important;font:600 11px var(--ui)!important;padding:1px 5px!important;box-shadow:none!important}
+.ruler-leg::before{display:none}
+.ruler-mode{cursor:crosshair!important}
+.ruler-mode .leaflet-interactive{cursor:crosshair!important}
 .coord-ctl{background:rgba(14,44,60,.88);border:1px solid var(--line);border-radius:7px;padding:4px 9px;font-family:var(--ui);font-size:11.5px;color:var(--sand);font-variant-numeric:tabular-nums;letter-spacing:.02em;box-shadow:0 2px 8px rgba(0,0,0,.4);display:flex;align-items:center;gap:7px}
 .coord-ctl b{color:var(--faint);font-weight:600;text-transform:uppercase;font-size:9px;letter-spacing:.09em}
 .coord-ctl span{min-width:148px}
@@ -493,7 +505,7 @@ body.locked #gate{display:flex}
     </div>
 
     <div class="toolbar" style="border-top:none">
-      <button class="btn" id="btnLoadSheet"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v3h16v-3"/></svg>Reload from Sheet</button>
+      <button class="btn" id="btnLoadSheet"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v3h16v-3"/></svg>Reload data</button>
       <div class="tool-spacer"></div>
       <button class="btn" id="btnExport"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v3h16v-3"/></svg>Export CSV</button>
       <button class="btn" id="btnExportMap"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>Save map PNG</button>
@@ -631,7 +643,7 @@ body.locked #gate{display:flex}
 <!-- confirm-save dialog -->
 <div id="svmodal">
   <h3>Save changes?</h3>
-  <p id="svText">Write your edits back to the Sheet.</p>
+  <p id="svText">Save your edits to the database.</p>
   <div class="cm-foot">
     <button class="btn" id="svCancel">Keep editing</button>
     <button class="btn coral" id="svConfirm">Save changes</button>
@@ -662,24 +674,36 @@ body.locked #gate{display:flex}
 <script>
 /* ============================================================================
    CONFIG
-   saveEndpoint: paste your deployed Apps Script Web App /exec URL here so
-   "Commit" appends a row to the Sheet. The matching doPost is at the bottom
-   of this file. Leave '' and commits are added locally only (Copy/Export still
-   push them back).
+   Data and login live in the wsmap-api Cloudflare Worker (D1 database) since
+   Dec 2026 — the Google Sheet + Apps Script are retired. Source: worker/ folder.
    ========================================================================== */
 const CONFIG = {
-  sheetId:'1UnTxSU3phEKkjEbf_bDGBPRh-xYH4Cm1vH5zcg36t2Y',
-  sheetGid:'1685375402',      // PRIMARY source: the raw Sightings tab (every event). map_latest is retired.
-  specimensGid:'2124826284',  // gid of the Specimens tab — the "individuals" stat is its data-row count. Blank = fall back to local dedup.
-  sightingsGid:'1685375402',  // same raw Sightings tab — feeds the dashboard's brooding (eggs/col E) and resight (is_resight) panels.
-  defaultHeaders:['id','date','lat','lng','depth_m','count','sex','site','comments','observer'],
-  saveEndpoint:'https://script.google.com/macros/s/AKfycbz4kUIX0stdlHtS9SeenbEoPm_6GoV3xI0Tb7aigyF8tHEGooyyMAlyXqBQQXHfOYak/exec',
-  notesHeader:'',  // set to the exact map_latest header that holds your dive notes, e.g. 'notes'. Blank = auto-detect.
-  csvUrl:'',       // optional fallback: a File→Share→Publish to web CSV link for the map_latest tab.
-                   // Publish-to-web sends CORS '*', so it loads even from file://. Blank = use the gviz link.
+  // local test copy of the Worker (wrangler dev) when the page itself is served locally
+  apiBase: /^(localhost|127\.0\.0\.1)$/.test(location.hostname) ? 'http://127.0.0.1:8787' : 'https://wsmap-api.sticasale.workers.dev',
+  defaultHeaders:['sighting_id','date','specimen_id','sex','eggs','count','depth_m','lat','lon','site','observer','is_resight','position_source','notes','waiting_ss_id'],
+  saveEndpoint:'api',   // non-empty = writes go to the API (kept so older checks still read as "connected")
+  notesHeader:'notes',
   autoConfirm:true, // true = prompt to confirm shortly after you finish editing. false = only the "Save changes" bar.
   autoConfirmDelay:900 // ms of edit-inactivity before the confirm prompt appears.
 };
+/* ---- API helper: adds the login token; a 401 sends you back to the login screen ---- */
+function apiToken(){ try{ return sessionStorage.getItem('wsd_tok')||''; }catch(e){ return ''; } }
+function api(path, opts){
+  opts=opts||{};
+  const headers={'Content-Type':'application/json'};
+  const tok=apiToken(); if(tok) headers.Authorization='Bearer '+tok;
+  return fetch(CONFIG.apiBase+path,{method:opts.method||'GET',headers,body:opts.body!=null?JSON.stringify(opts.body):undefined})
+    .then(r=>r.json().catch(()=>({ok:false,error:'HTTP '+r.status})).then(d=>{
+      if(r.status===401){ relock(); const e=new Error('login required'); e.auth=true; throw e; }
+      if(!r.ok||d.ok===false){ throw new Error(d.error||('HTTP '+r.status)); }
+      return d;
+    }));
+}
+function relock(){
+  try{ sessionStorage.removeItem('wsd_tok'); sessionStorage.removeItem('wsd_obs'); }catch(e){}
+  document.body.classList.add('locked');
+  const m=document.getElementById('gateMsg'); if(m){ m.className='gate-msg'; m.textContent='Please log in again.'; }
+}
 
 const state = {
   headers:[], rows:[],
@@ -799,6 +823,65 @@ bathyRefresh();
   map.addControl(new Ctl());
 })();
 
+/* ---- RULER: click points on the map to measure distance (total + each leg + bearing) ----
+   Toggle with the ruler button (top-left). Backspace undoes the last point, Esc clears. */
+const ruler={on:false,pts:[],layer:L.layerGroup().addTo(map),btn:null,box:null};
+function rulerDist(a,b){ const R=6371008.8,t=x=>x*Math.PI/180,dLa=t(b.lat-a.lat),dLo=t(b.lng-a.lng);
+  const h=Math.sin(dLa/2)**2+Math.cos(t(a.lat))*Math.cos(t(b.lat))*Math.sin(dLo/2)**2; return 2*R*Math.asin(Math.sqrt(h)); }
+function rulerBearing(a,b){ const t=x=>x*Math.PI/180,dLo=t(b.lng-a.lng);
+  const y=Math.sin(dLo)*Math.cos(t(b.lat)),x=Math.cos(t(a.lat))*Math.sin(t(b.lat))-Math.sin(t(a.lat))*Math.cos(t(b.lat))*Math.cos(dLo);
+  return (Math.atan2(y,x)*180/Math.PI+360)%360; }
+const rulerFmt=m=>m<1000?m.toFixed(m<100?1:0)+' m':(m/1000).toFixed(2)+' km';
+const rulerCompass=d=>['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'][Math.round(d/22.5)%16];
+function rulerDraw(){
+  ruler.layer.clearLayers();
+  let tot=0;
+  ruler.pts.forEach((p,i)=>{
+    if(i){ const a=ruler.pts[i-1],d=rulerDist(a,p); tot+=d;
+      L.polyline([a,p],{color:'#19e3ff',weight:3,dashArray:'6 5',interactive:false}).addTo(ruler.layer);
+      L.tooltip({permanent:true,direction:'center',className:'ruler-leg',interactive:false})
+        .setLatLng([(a.lat+p.lat)/2,(a.lng+p.lng)/2]).setContent(rulerFmt(d)).addTo(ruler.layer); }
+    L.circleMarker(p,{radius:4,color:'#fff',weight:2,fillColor:'#19e3ff',fillOpacity:1,interactive:false}).addTo(ruler.layer);
+  });
+  const n=ruler.pts.length;
+  if(!ruler.box) return;
+  if(!n){ ruler.box.innerHTML='Click the map to start measuring'; return; }
+  if(n===1){ ruler.box.innerHTML='Click the next point'; return; }
+  const a=ruler.pts[n-2],b=ruler.pts[n-1],br=rulerBearing(a,b);
+  ruler.box.innerHTML=`<b>${rulerFmt(tot)}</b>${n>2?` <span>(${n-1} legs)</span>`:''}`
+    +`<br><span>last leg ${rulerFmt(rulerDist(a,b))} · ${Math.round(br)}° ${rulerCompass(br)}</span>`
+    +`<br><span class="ruler-tip">Backspace undo · Esc clear</span>`;
+}
+function rulerToggle(on){
+  ruler.on=on==null?!ruler.on:on;
+  ruler.pts=[]; rulerDraw();
+  ruler.btn.classList.toggle('on',ruler.on);
+  ruler.box.style.display=ruler.on?'block':'none';
+  map.getContainer().classList.toggle('ruler-mode',ruler.on);
+  if(ruler.on){ map.doubleClickZoom.disable(); state.pickMode&&toast('Finish placing the pin first'); }
+  else map.doubleClickZoom.enable();
+}
+(function(){
+  const C=L.Control.extend({options:{position:'topleft'},onAdd(){
+    const d=L.DomUtil.create('div','leaflet-bar ruler-ctl');
+    d.innerHTML='<a href="#" role="button" title="Measure distance (ruler)" aria-label="Measure distance">'
+      +'<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17L17 3l4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/></svg></a>'
+      +'<div class="ruler-box" style="display:none"></div>';
+    L.DomEvent.disableClickPropagation(d);
+    ruler.btn=d.querySelector('a'); ruler.box=d.querySelector('.ruler-box');
+    ruler.btn.addEventListener('click',e=>{ e.preventDefault(); rulerToggle(); });
+    return d;
+  }});
+  map.addControl(new C());
+  map.on('click',e=>{ if(!ruler.on||state.pickMode) return; ruler.pts.push(e.latlng); rulerDraw(); });
+  document.addEventListener('keydown',e=>{
+    if(!ruler.on) return;
+    const typing=/^(INPUT|TEXTAREA|SELECT)$/.test((e.target&&e.target.tagName)||'');
+    if(e.key==='Escape'){ if(ruler.pts.length){ ruler.pts=[]; rulerDraw(); } else rulerToggle(false); }
+    else if(e.key==='Backspace'&&!typing&&ruler.pts.length){ e.preventDefault(); ruler.pts.pop(); rulerDraw(); }
+  });
+})();
+
 (function(){
   const CoordCtl=L.Control.extend({options:{position:'bottomleft'},onAdd:function(){
     const d=L.DomUtil.create('div','coord-ctl');
@@ -811,6 +894,7 @@ bathyRefresh();
   map.on('mousemove',e=>{ cc._sp.textContent=fmt(e.latlng); cc._el.classList.remove('copied'); });
   map.on('click',e=>{
     if(state.pickMode){ placeDraft(e.latlng.lat,e.latlng.lng); return; }
+    if(ruler.on) return;   // the ruler handles clicks while it's active
     const t=fmt(e.latlng);
     cc._sp.textContent=t;
     if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).catch(()=>{});}
@@ -1139,7 +1223,7 @@ function ingest(parsed,fit){
   state.headers = headers;
   state.rows = parsed.data
     .filter(r=>Object.values(r).some(v=>String(v).trim()!==''))
-    .map(r=>{ const o={_id:uid()}; headers.forEach(h=>o[h]=r[h]??''); return o; });
+    .map(r=>{ const o={_id:uid()}; if(r._rid!=null) o._rid=r._rid; headers.forEach(h=>o[h]=r[h]??''); return o; });
   autoMap();
   // the map_latest date column exports as a Sheets serial (e.g. 46193); turn it
   // into a real yyyy-mm-dd for display, sorting, and the write-back match key
@@ -1160,25 +1244,21 @@ function fitToData(){
   const pts=state.rows.map(r=>[parseFloat(r[state.map.lat]),parseFloat(r[state.map.lng])]).filter(p=>isFinite(p[0])&&isFinite(p[1]));
   if(pts.length>1) map.fitBounds(pts,{padding:[40,40],maxZoom:15});
 }
+// load every sighting from the API (the single source for map, grid and dashboard)
 function loadFromSheet(silent){
-  const url=CONFIG.csvUrl||`https://docs.google.com/spreadsheets/d/${CONFIG.sheetId}/gviz/tq?tqx=out:csv&gid=${CONFIG.sheetGid}`;
-  if(!silent) toast('Fetching sheet…');
-  loadSpecimenCount();   // refresh the "individuals" number in parallel (non-blocking)
-  loadSightings();       // refresh event-level data for the dashboard (non-blocking)
-  return fetch(url)
-    .then(r=>{ if(!r.ok) throw new Error('HTTP '+r.status); return r.text(); })
-    .then(txt=>{ if(/^\s*</.test(txt)) throw new Error('not-public');
-      ingest(Papa.parse(txt,{header:true,skipEmptyLines:true}), false); setConn(true); return true; });
+  if(!silent) toast('Fetching sightings…');
+  state.specimenCount=null;   // "individuals" is counted locally from distinct specimen IDs
+  return api('/sightings').then(d=>{
+    ingest({data:d.rows, meta:{fields:d.headers}}, false);
+    loadSightings(d);           // event-level copy for the dashboard panels
+    setConn(true); return true;
+  });
 }
-// fetch the raw Sightings tab (event-level) — feeds the brooding & resight dashboard panels
-function loadSightings(){
-  if(!CONFIG.sightingsGid){ state.sightings=null; return Promise.resolve(); }
-  const url=`https://docs.google.com/spreadsheets/d/${CONFIG.sheetId}/gviz/tq?tqx=out:csv&gid=${CONFIG.sightingsGid}`;
-  return fetch(url)
-    .then(r=>{ if(!r.ok) throw new Error('HTTP '+r.status); return r.text(); })
-    .then(txt=>{ if(/^\s*</.test(txt)) throw new Error('not-public');
-      const parsed=Papa.parse(txt,{header:true,skipEmptyLines:true});
-      const rows=parsed.data||[], headers=(parsed.meta&&parsed.meta.fields)||[];
+// event-level rows for the brooding & resight dashboard panels (same data as the map now)
+function loadSightings(d){
+  if(!d){ return Promise.resolve(); }
+  return Promise.resolve().then(()=>{
+      const rows=d.rows.map(r=>Object.assign({},r)), headers=d.headers.slice();
       // map the columns the dashboard needs from this tab
       const cols={
         date:    detect(headers,[/^date$/i,/date/i]),
@@ -1196,32 +1276,19 @@ function loadSightings(){
     })
     .catch(e=>{ console.warn('Sightings fetch failed:',e); /* dashboard falls back to map_latest */ });
 }
-// fetch the Specimens tab and use its number of data rows as the "individuals" stat
-function loadSpecimenCount(){
-  if(!CONFIG.specimensGid){ state.specimenCount=null; return Promise.resolve(); }
-  const url=`https://docs.google.com/spreadsheets/d/${CONFIG.sheetId}/gviz/tq?tqx=out:csv&gid=${CONFIG.specimensGid}`;
-  return fetch(url)
-    .then(r=>{ if(!r.ok) throw new Error('HTTP '+r.status); return r.text(); })
-    .then(txt=>{ if(/^\s*</.test(txt)) throw new Error('not-public');
-      const parsed=Papa.parse(txt,{header:true,skipEmptyLines:true});
-      state.specimenCount=(parsed.data||[]).length;   // data rows, header excluded
-      updateStats();
-    })
-    .catch(e=>{ console.warn('Specimen-count fetch failed:',e); /* keep local fallback */ });
-}
 function loadErrorMsg(err){
   const m=String(err&&err.message||err);
-  if(m==='not-public') return 'Sheet returned a sign-in page — set sharing to “Anyone with the link → Viewer”';
-  if(/^HTTP/.test(m))   return 'Sheet fetch failed ('+m+') — check the gid and sharing';
-  return 'Can’t reach Google from here — if you opened the file directly, serve it over http:// (e.g. python3 -m http.server)';
+  if(err&&err.auth) return 'Login expired — please log in again';
+  if(/^HTTP/.test(m)) return 'Sightings service error ('+m+')';
+  return 'Can’t reach the sightings service — check your connection';
 }
 document.getElementById('btnLoadSheet').addEventListener('click',()=>{
-  loadFromSheet().catch(err=>{ setConn(false, loadErrorMsg(err)); toast(loadErrorMsg(err)); console.warn('Sheet load failed:',err); });
+  loadFromSheet().catch(err=>{ setConn(false, loadErrorMsg(err)); toast(loadErrorMsg(err)); console.warn('Load failed:',err); });
 });
 function setConn(ok, reason){
   const b=document.getElementById('connbanner'); if(!b) return;
   if(ok){ b.classList.remove('show'); return; }
-  b.querySelector('.cb-msg').textContent = reason || 'Not connected to the Sheet — showing cached data. Edits are local only.';
+  b.querySelector('.cb-msg').textContent = reason || 'Not connected — showing cached data. Edits are local only.';
   b.classList.add('show');
 }
 document.getElementById('connRetry').addEventListener('click',()=>{
@@ -1367,9 +1434,9 @@ function renderEmpty(){
   gridWrap.innerHTML=`<div class="empty">
     <b>No sightings loaded</b>
     Reading your <span style="color:var(--isobath)">map_latest</span> tab…
-    <div class="row"><button class="btn primary" id="emptyLoad">Reload from Sheet</button></div>
+    <div class="row"><button class="btn primary" id="emptyLoad">Reload data</button></div>
   </div>`;
-  document.getElementById('emptyLoad').onclick=()=>loadFromSheet().catch(()=>toast('Sheet not reachable — share it “anyone with link”'));
+  document.getElementById('emptyLoad').onclick=()=>loadFromSheet().catch(()=>toast(loadErrorMsg('offline')));
 }
 function wireGrid(){
   gridWrap.querySelectorAll('input').forEach(inp=>{
@@ -2202,8 +2269,7 @@ function askDelete(id){
   pendingDelete=id;
   const label=labelFor(row);
   $('cmText').innerHTML=`Remove <b style="color:var(--sand)">${label}</b> from the list and the map`
-    + (CONFIG.saveEndpoint?` and delete the matching row from the <b style="color:var(--sand)">Sightings</b> sheet`:'')
-    + `? This can't be undone.`;
+    + `? (It stays recoverable in the database history.)`;
   $('cscrim').classList.add('show'); $('cmodal').classList.add('show');
 }
 function closeConfirm(){ pendingDelete=null; $('cscrim').classList.remove('show'); $('cmodal').classList.remove('show'); }
@@ -2219,14 +2285,13 @@ function doDelete(){
       lon:         state.map.lng?row[state.map.lng]:''
     };
     state.rows=state.rows.filter(r=>r._id!==id);
+    state.dirty.delete(id); updateSaveBar();
     if(state.selId===id) state.selId=null;
     computeLatest(); renderAll(); persist();
-    if(CONFIG.saveEndpoint && (match.lat!=='' && match.lon!=='')){
-      fetch(CONFIG.saveEndpoint,{method:'POST',mode:'no-cors',
-        headers:{'Content-Type':'text/plain;charset=utf-8'},
-        body:JSON.stringify({action:'delete',match})})
-        .then(()=>toast('Deleted — sheet updating…'))
-        .catch(()=>toast('Removed locally — sheet delete may have failed'));
+    if(row._rid!=null){
+      api('/sightings/'+row._rid,{method:'DELETE'})
+        .then(()=>toast('Deleted'))
+        .catch(e=>{ toast('Delete failed — '+(e.auth?'log in again':e.message)+' — reloading'); loadFromSheet(true).catch(()=>{}); });
     } else {
       toast('Removed from the list');
     }
@@ -2246,7 +2311,7 @@ function askMove(id,from,to){
   const moved=(from&&isFinite(from[0]))?Math.round(haversine(from,to)):null;
   $('mvText').innerHTML=`Move <b>${labelFor(row)}</b><br>from <b>${f}</b><br>to <b>${t}</b>`
     +(moved!=null?` <span style="color:var(--faint)">(${moved} m)</span>`:'')
-    +`.<br>The new coordinates will be queued to save to the Sheet.`;
+    +`.<br>The new coordinates will be saved when you confirm.`;
   $('cscrim').classList.add('show'); $('mvmodal').classList.add('show');
 }
 function closeMove(){
@@ -2294,20 +2359,22 @@ function appendLocalRow(rec){
   snapshotKey(o);
   state.rows.push(o); computeLatest(); renderAll(); persist(); selectRow(o._id,true,true);
 }
+// the form's record → the database's column names
+function toApiRecord(rec){
+  return { date:rec.date, specimen_id:rec.id, sex:rec.sex, eggs:rec.eggs, count:rec.count, depth_m:rec.depth,
+    lat:rec.lat, lon:rec.lng, site:rec.site, observer:rec.observer, position_source:rec.position,
+    notes:rec.comments, waiting_ss_id:rec.waiting };
+}
 function commitSighting(){
   const rec=gatherRecord();
   if(!rec.date){ toast('Add a date first'); $('smDate').focus(); return; }
   appendLocalRow(rec);                       // optimistic — pin shows immediately
-  if(CONFIG.saveEndpoint){
-    fetch(CONFIG.saveEndpoint,{method:'POST',mode:'no-cors',
-      headers:{'Content-Type':'text/plain;charset=utf-8'},
-      body:JSON.stringify({action:'append',record:rec})})
-      .then(()=>{ toast('Committed to Sheet — refreshing…'); setTimeout(()=>loadFromSheet(true).catch(()=>{}),2500); })
-      .catch(()=>toast('Commit may have failed — check the Sheet'));
-  } else {
-    toast('Added locally — set CONFIG.saveEndpoint to write to the Sheet');
-  }
+  const local=state.rows[state.rows.length-1];
   closeSighting();
+  api('/sightings',{method:'POST',body:{record:toApiRecord(rec)}})
+    .then(d=>{ toast('Saved'); if(local) local._rid=d.row._rid; loadFromSheet(true).catch(()=>{}); })
+    .catch(e=>{ if(local) markDirty(local._id);   // keep it flagged so "Save changes" retries it
+                toast('Not saved yet — '+(e.auth?'log in again':'will retry when you press Save')); });
 }
 
 /* ============================================================================
@@ -2392,7 +2459,7 @@ function applyEdit(){
   setCol(state.map.waiting,  waiting?'Y':'');
 
   markDirty(row._id); computeLatest(); renderMarkers(); renderGrid(); persist();
-  toast('Row updated — Save to write to the Sheet');
+  toast('Row updated');
   closeEdit();
 }
 $('emClose').addEventListener('click',closeEdit);
@@ -2688,7 +2755,7 @@ function openSaveDialog(){
   const list=rows.slice(0,8).map(r=>'· '+labelFor(r)).join('<br>');
   const more=rows.length>8?`<br>…and ${rows.length-8} more`:'';
   const target=CONFIG.saveEndpoint
-    ? `Write ${rows.length} edited ${rows.length===1?'row':'rows'} back to the <b style="color:var(--sand)">Sightings</b> tab?`
+    ? `Save ${rows.length} edited ${rows.length===1?'row':'rows'}?`
     : `Set CONFIG.saveEndpoint to write to the Sheet. For now this only confirms ${rows.length} local ${rows.length===1?'edit':'edits'}.`;
   document.getElementById('svText').innerHTML=`${target}<div class="svlist">${list}${more}</div>`;
   document.getElementById('cscrim').classList.add('show');
@@ -2715,29 +2782,32 @@ function doSave(){
   const rows=changedRows();
   closeSave();
   if(!rows.length) return;
-  if(!CONFIG.saveEndpoint){
-    state.dirty.clear(); renderGrid(); updateSaveBar();
-    toast('Confirmed locally — no Sheet endpoint set'); return;
-  }
-  const updates=rows.map(r=>({ match:r._key||{sighting_id:'',specimen_id:'',date:'',lat:'',lon:''}, values:changedValues(r) }))
-                    .filter(u=>Object.keys(u.values).length);
-  if(!updates.length){ state.dirty.clear(); updateSaveBar(); renderGrid(); toast('No actual field changes to save'); return; }
-  const url=CONFIG.saveEndpoint+'?payload='+encodeURIComponent(JSON.stringify({action:'update',updates}));
-  if(url.length>7500){ toast('Too many edits at once — save them in smaller batches'); return; }
-  toast(`Saving ${updates.length} ${updates.length===1?'row':'rows'}…`);
-  jsonp(url).then(res=>{
-    if(!res || res.ok===false){ toast('Save failed: '+((res&&res.error)||'no response from the script')); return; }
-    const n=res.updated||0;
-    if(n>0){
-      state.dirty.clear(); updateSaveBar(); renderGrid();
-      toast(`Saved ${n} to Sheet — refreshing…`);
-      setTimeout(()=>loadFromSheet(true).catch(()=>{}),2500);   // reload ONLY after a real write
+  // each edited row: PATCH only the columns that changed since load (by column name);
+  // a row that never reached the database (no _rid) is created instead
+  const API_COLS=['sighting_id','date','specimen_id','sex','eggs','count','depth_m','lat','lon','site','observer','position_source','notes','waiting_ss_id'];
+  const jobs=rows.map(r=>{
+    const vals={};
+    API_COLS.forEach(c=>{ if(!state.headers.includes(c)) return;
+      const cur=String(r[c]??''), was=String((r._orig||{})[c]??'');
+      if(r._rid==null ? cur!=='' : cur!==was) vals[c]=cur; });
+    if(!Object.keys(vals).length) return Promise.resolve({id:r._id,skip:true});
+    const p = r._rid!=null
+      ? api('/sightings/'+r._rid,{method:'PATCH',body:{values:vals}})
+      : api('/sightings',{method:'POST',body:{record:vals}});
+    return p.then(()=>({id:r._id,ok:true}),e=>({id:r._id,ok:false,err:e}));
+  });
+  toast(`Saving ${rows.length} ${rows.length===1?'row':'rows'}…`);
+  Promise.all(jobs).then(res=>{
+    const ok=res.filter(x=>x.ok||x.skip), bad=res.filter(x=>x.ok===false);
+    ok.forEach(x=>state.dirty.delete(x.id));
+    updateSaveBar(); renderGrid();
+    if(bad.length){
+      const e=bad[0].err; toast(`Saved ${ok.length}, ${bad.length} failed — ${e.auth?'log in again':e.message}. Unsaved rows stay flagged.`);
     } else {
-      // nothing matched — keep the edit flagged, don't reload (so it won't revert)
-      toast('No matching row in Sightings — edit kept. '+(res.note||''));
-      console.warn('update matched 0 rows:',res);
+      toast(`Saved ${ok.length} ${ok.length===1?'row':'rows'}`);
     }
-  }).catch(e=>toast('Couldn’t reach the script ('+e.message+') — re-deploy with the doGet below'));
+    if(ok.some(x=>x.ok)) loadFromSheet(true).catch(()=>{});   // reload so is_resight etc. are fresh
+  });
 }
 document.getElementById('svCancel').addEventListener('click',closeSave);
 document.getElementById('svConfirm').addEventListener('click',doSave);
@@ -2849,7 +2919,7 @@ function restore(){
       state.rows=s.rows.map(r=>({_id:r._id||uid(),...r}));
       state.rows.forEach(r=>{ if(!r._key||!r._orig) snapshotKey(r); });
       computeLatest();   // cached rows still need latest-per-specimen for the map
-      if(s.dirty) state.dirty=new Set(s.dirty);
+      if(s.dirty && state.rows.every(r=>r._rid!=null)) state.dirty=new Set(s.dirty);   // pre-database cache: never re-send
       if(window.syncSdCtl) syncSdCtl();
       initTimeWindow();
       renderAll(); updateSaveBar(); return true;
@@ -2990,17 +3060,17 @@ function bootApp(){
   const form=document.getElementById('gateForm'), pass=document.getElementById('gatePass'),
         msg=document.getElementById('gateMsg'), card=document.querySelector('.gate-card');
   // a prior successful login this session unlocks without re-asking (password not stored)
-  try{ if(sessionStorage.getItem('wsd_obs')!==null){ unlockApp(sessionStorage.getItem('wsd_obs')||null); return; } }catch(e){}
+  try{ if(sessionStorage.getItem('wsd_tok')){ unlockApp(sessionStorage.getItem('wsd_obs')||null); return; } }catch(e){}
   form.addEventListener('submit',e=>{
     e.preventDefault();
     const entered=pass.value.trim();
     if(!entered){ msg.textContent='Enter the password.'; return; }
-    if(!CONFIG.saveEndpoint){ msg.textContent='No login endpoint configured.'; return; }
     msg.className='gate-msg'; msg.textContent='Checking…'; card.classList.add('busy');
-    const url=CONFIG.saveEndpoint+'?action=login&pass='+encodeURIComponent(entered);
-    jsonp(url).then(res=>{
+    fetch(CONFIG.apiBase+'/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:entered})})
+      .then(r=>r.json()).then(res=>{
       card.classList.remove('busy');
       if(res && res.ok){
+        try{ sessionStorage.setItem('wsd_tok', res.token||''); }catch(e){}
         msg.className='gate-msg ok'; msg.textContent='Welcome, '+(res.observer||'')+'.';
         pass.value='';
         setTimeout(()=>unlockApp(res.observer),300);
