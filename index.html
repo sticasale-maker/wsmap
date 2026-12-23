@@ -178,6 +178,19 @@ table.grid{border-collapse:separate;border-spacing:0;width:100%;font-size:11.5px
 .leaflet-tooltip.sd-label{background:rgba(14,44,60,.92);border:1px solid var(--line);color:var(--sand);font-family:var(--ui);font-size:12px;font-weight:600;padding:3px 7px;border-radius:4px;box-shadow:none}
 .leaflet-tooltip.sd-label::before{display:none}
 .leaflet-tooltip.sd-perm{background:rgba(6,20,29,.82);font-weight:600}
+/* callout opened by clicking a pin */
+.leaflet-popup-content-wrapper{background:var(--shelf-2);color:var(--sand);border-radius:10px;border:1px solid var(--line)}
+.leaflet-popup-tip{background:var(--shelf-2)}
+.leaflet-popup-content{margin:13px 15px;font-family:var(--ui);font-size:13px;line-height:1.55}
+.co-title{font-family:var(--disp);font-size:15px;color:var(--gold);margin-bottom:4px;padding-right:12px}
+.co-row{color:var(--sand-dim)}
+.co-row b{color:var(--sand);font-weight:500}
+.co-row.out{opacity:.45}
+.co-list{max-height:132px;overflow-y:auto;margin-top:2px;padding-right:4px;font-variant-numeric:tabular-nums}
+.co-link{color:var(--isobath);border-bottom:1px solid var(--line);line-height:1.3}
+.co-link:hover{border-color:var(--isobath)}
+.co-btn{display:block;width:100%;margin-top:9px;padding:6px 10px;border-radius:6px;background:var(--isobath);color:var(--abyss);font-size:12px;font-weight:600}
+.co-more{margin-top:8px;font-size:12px}
 .colony-tag{font-family:var(--ui);font-size:14px;font-weight:700;letter-spacing:.04em;color:#fff;text-shadow:0 0 3px #000,0 0 5px var(--coral),0 0 5px #000;white-space:nowrap;pointer-events:none;transform:translate(-50%,-50%)}
 
 /* sightings map control (colonies / pin labels / colour legend) */
@@ -419,6 +432,7 @@ body.locked #gate{display:flex}
   body.view-map #left{display:none}
   body.view-data #right{display:none}
   #viewToggle{display:flex}
+  #map.callout-open .leaflet-top.leaflet-right{visibility:hidden}
   #smodal{left:8px;right:8px;width:auto;top:8px;max-height:calc(100vh - 16px)}
   #emodal{left:8px;right:8px;width:auto;top:8px;max-height:calc(100vh - 16px)}
 }
@@ -1646,7 +1660,7 @@ function refreshMarker(row){
     if(perm && txt){
       const lm=L.marker([dLat,dLng],{icon:L.divIcon({className:'',iconSize:[0,0]}),keyboard:false,zIndexOffset:sel?1000:0});
       lm.bindTooltip(txt,{className:'sd-label sd-perm',direction:'top',offset:[0,0],permanent:true});
-      lm.on('click',()=>selectRow(row._id,true,true));
+      lm.on('click',()=>pinClick(row._id));
       lm.addTo(state.markerLayer); row._marker=lm;
     }
     return;
@@ -1662,27 +1676,28 @@ function refreshMarker(row){
     // starts at the display (offset) spot, but the move is measured/saved from
     // the row's REAL coordinate, so dragging an offset pin writes a true fix.
     m=L.marker([dLat,dLng],{draggable:true,icon:movePinIcon(sel?var_('--coral'):sexColor(row),emph),zIndexOffset:sel?1000:0});
-    m.on('dragstart',()=>{ m._from=[lat,lng]; });
+    m.on('dragstart',()=>{ m._from=[lat,lng]; closeCallout(); });
     m.on('dragend',()=>{ const p=m.getLatLng(); askMove(row._id,m._from,[p.lat,p.lng]); });
     if(txt) m.bindTooltip(txt,{className:'sd-label'+(perm?' sd-perm':''),direction:'top',offset:[0,-22],permanent:perm});
-    m.on('click',()=>selectRow(row._id,true,true));
+    m.on('click',()=>pinClick(row._id));
   } else {
     m=L.circleMarker([dLat,dLng],{
       radius:sel?10:(emph?10:7.5), color:sel?var_('--coral'):(emph?'#ffffff':'#06141d'), weight:sel?2.5:(emph?2.5:1.5),
       fillColor:sel?var_('--coral'):sexColor(row), fillOpacity:.95
     });
     if(txt) m.bindTooltip(txt,{className:'sd-label'+(perm?' sd-perm':''),direction:'top',offset:[0,-6],permanent:perm});
-    m.on('click',()=>selectRow(row._id,true,true));
+    m.on('click',()=>pinClick(row._id));
   }
   m.addTo(state.markerLayer); row._marker=m;
 }
-function renderMarkers(){ state.markerLayer.clearLayers(); state.spider=computeSpiderOffsets(); state.rows.forEach(r=>{r._marker=null;r._leg=null;refreshMarker(r);}); renderSpiderCentres(); renderHeat(); }
-// a dashed ring around pins stacked on the same spot (hover lists them)
+function renderMarkers(){ state.markerLayer.clearLayers(); state.spider=computeSpiderOffsets(); state.rows.forEach(r=>{r._marker=null;r._leg=null;refreshMarker(r);}); renderSpiderCentres(); renderHeat(); refreshCallout(); }
+// a dashed ring around pins stacked on the same spot (hover or click lists them)
 function renderSpiderCentres(){
   if(!state.showPins||!state.spiderCentres) return;
   state.spiderCentres.forEach(c=>{
     L.circleMarker([c.lat,c.lng],{radius:12,color:'#ffffff',weight:2,dashArray:'3,3',fill:true,fillOpacity:0})
       .bindTooltip(`<b>${c.n} sightings at this exact spot</b><br>${c.names.join('<br>')}`,{direction:'right',offset:[12,0]})
+      .on('click',e=>{ if(!mapToolOn()){ e.target.closeTooltip(); openStack(c); } })
       .addTo(state.markerLayer);
   });
 }
@@ -1711,7 +1726,7 @@ function computeSpiderOffsets(){
     g.items.push(p);
   });
   const offsets={};   // row._id -> {lat,lng} display position
-  state.spiderCentres=groups.filter(g=>g.items.length>1).map(g=>({lat:g.lat,lng:g.lng,n:g.items.length,
+  state.spiderCentres=groups.filter(g=>g.items.length>1).map(g=>({lat:g.lat,lng:g.lng,n:g.items.length,ids:g.items.map(it=>it.r._id),
     names:g.items.map(it=>labelFor(it.r))}));
   // NO fanning (owner rule, Dec 2026): every pin stays on its true coordinates.
   // Pins at the same spot are stacked; renderSpiderCentres() rings the stack instead.
@@ -1826,6 +1841,7 @@ function flashPin(lat,lng){
 }
 function clearFlash(){ if(_flashMarker){ map.removeLayer(_flashMarker); _flashMarker=null; } }
 
+// fromMap: true = centre on the pin; 'pin' = leave the view alone (the callout brings itself into view)
 function selectRow(id,scroll,fromMap){
   state.selId=id;
   if(state.specSel&&state.specSel.size){ state.specSel.clear(); specWrap.querySelectorAll('.spec.sel').forEach(x=>x.classList.remove('sel')); }
@@ -1835,7 +1851,7 @@ function selectRow(id,scroll,fromMap){
   if(row){
     const lat=parseFloat(row[state.map.lat]),lng=parseFloat(row[state.map.lng]);
     if(isFinite(lat)&&isFinite(lng)){
-      if(fromMap){ map.panTo([lat,lng],{animate:true}); }
+      if(fromMap){ if(fromMap!=='pin') map.panTo([lat,lng],{animate:true}); }
       else {
         // clicked a grid row → centre on this sighting and flash it, even if the
         // pin isn't drawn (map shows latest-per-specimen; this row may not be latest)
@@ -1850,6 +1866,138 @@ function selectRow(id,scroll,fromMap){
     if(fromMap && window.innerWidth<=820) setView('data');
     else if(!fromMap && window.innerWidth<=820) setView('map');   // show the map so the centred/flashing pin is visible
   }
+}
+
+/* ============================================================================
+   CALLOUT  (click a pin → the animal's details and every date it was seen)
+   In the Sightings tab a pin is one sighting; elsewhere it stands for the animal.
+   Pins stacked on one spot list what is there first.
+   ========================================================================== */
+const callout={popup:null, node:null, view:null, html:''};   // view = {kind:'specimen'|'sighting'|'stack', id | ids, lat, lng}
+const isPhone=()=>window.innerWidth<=820;
+const mapToolOn=()=>ruler.on||state.pickMode;   // clicks belong to the ruler / "Drop on map"
+const rowById=id=>state.rows.find(r=>r._id===id);
+const cell=(row,col)=>col?String(row[col]??'').trim():'';
+function rowLatLng(row){
+  const lat=parseFloat(row[state.map.lat]), lng=parseFloat(row[state.map.lng]);
+  return isFinite(lat)&&isFinite(lng)?{lat,lng}:null;
+}
+const sexName=row=>({M:'Male',F:'Female',J:'Juvenile',U:'Unknown'})[sexClass(row)];
+const specimenOf=row=>buildSpecimens().find(g=>g.rows.includes(row));
+
+function pinClick(id){
+  if(mapToolOn()){ selectRow(id,true,true); return; }
+  const stack=state.showPins&&(state.spiderCentres||[]).find(c=>c.ids.includes(id));
+  if(stack) openStack(stack); else openPin(id);
+}
+function openPin(id){
+  const oneEach=currentTab()!=='sightings'&&!state.mapAllSightings&&!state.isolateIds;
+  selectRow(id,!isPhone(),'pin');
+  openCallout({kind:oneEach?'specimen':'sighting',id});
+}
+function openStack(c){
+  const rows=c.ids.map(rowById).filter(Boolean), id=rows.length?cell(rows[0],state.map.id):'';
+  // the same animal seen again on the same spot needs no choosing
+  if(id&&rows.every(r=>cell(r,state.map.id)===id)){
+    selectRow(rows[0]._id,!isPhone(),'pin');
+    openCallout({kind:'specimen',id:rows[0]._id});
+  } else openCallout({kind:'stack',ids:c.ids,lat:c.lat,lng:c.lng});
+}
+// a date picked in a callout: go to that sighting, even if the filters hide its pin
+function openSightingCallout(id){
+  const row=rowById(id), at=row&&rowLatLng(row); if(!at) return;
+  clearFlash();
+  selectRow(id,!isPhone(),'pin');
+  if(!row._marker) flashPin(at.lat,at.lng);
+  openCallout({kind:'sighting',id});
+}
+
+function calloutLine(row,o){
+  const parts=[`<button type="button" class="co-link" data-go="${row._id}">${esc(cell(row,state.map.date)||'No date')}</button>`];
+  if(!rowLatLng(row)) parts[0]=esc(cell(row,state.map.date)||'No date');
+  if(o.who) parts.push(`<b>${esc(cell(row,state.map.id)||'not identified')}</b>`,sexName(row));
+  const depth=cell(row,state.map.depth); if(depth) parts.push(esc(depth)+' m');
+  if(o.site) parts.push(esc(cell(row,state.map.site)));
+  if(!rowLatLng(row)) parts.push('no position');
+  if(o.current) parts.push('<b>this one</b>');
+  return `<div class="co-row${o.out?' out':''}">${parts.filter(Boolean).join(' · ')}</div>`;
+}
+function calloutDates(rows,current){
+  const site=new Set(rows.map(r=>cell(r,state.map.site)).filter(Boolean)).size>1;
+  const hidden=r=>!state.isolateIds&&!(inWindow(r)&&rowInSel(r));
+  return `<div class="co-row">Sightings${rows.some(hidden)?' (faded = outside current filters)':''}</div><div class="co-list">`
+    +rows.map(r=>calloutLine(r,{site,out:hidden(r),current:r===current&&rows.length>1})).join('')+'</div>';
+}
+function calloutHtml(v){
+  const info=(label,val)=>val?`<div class="co-row">${label} · <b>${esc(val)}</b></div>`:'';
+  if(v.kind==='stack'){
+    const rows=v.ids.map(rowById).filter(Boolean); if(!rows.length) return '';
+    rows.sort((a,b)=>(parseDate(cell(b,state.map.date))||0)-(parseDate(cell(a,state.map.date))||0));
+    return `<div class="co-title">${rows.length} sighting${rows.length===1?'':'s'} at this spot</div><div class="co-row">Pick one to see all its dates</div>`
+      +`<div class="co-list">${rows.map(r=>calloutLine(r,{who:true})).join('')}</div>`;
+  }
+  const row=rowById(v.id), g=row&&specimenOf(row); if(!g) return '';
+  const id=cell(row,state.map.id), n=g.rows.length;
+  let html;
+  if(v.kind==='specimen'&&id){
+    const sites={}; g.rows.forEach(r=>{ const s=cell(r,state.map.site); if(s) sites[s]=(sites[s]||0)+1; });
+    const names=Object.keys(sites).sort((a,b)=>sites[b]-sites[a]);
+    const years=g.rows.map(r=>yearOf(r[state.map.date])).filter(Boolean).sort((a,b)=>a-b), y0=years[0], y1=years[years.length-1];
+    html=`<div class="co-title">Specimen ${esc(id)}</div><div class="co-row">Seen <b>${n}×</b></div>`
+      +info('Sex',sexName(g.rows[0]))+info(names.length>1?'Main site':'Site',names[0])
+      +info('Years',years.length?(y0===y1?String(y0):y0+'–'+y1):'')+calloutDates(g.rows);
+  } else {
+    const depth=cell(row,state.map.depth);
+    html=`<div class="co-title">${esc(cell(row,state.map.date)||'No date')}</div>`
+      +info('Sex',sexName(row))+info('Depth',depth&&depth+' m')+info('Site',cell(row,state.map.site))
+      +info('Observer',cell(row,state.map.observer))
+      +(id?`<div class="co-row">Specimen · <b>${esc(id)}</b>, seen <b>${n}×</b></div>`+calloutDates(g.rows,row)
+          :info('Specimen','not identified yet'));
+  }
+  if(id) html+=`<button type="button" class="co-btn" data-act="isolate">${state.isolateKey===g.key?'Show all pins':'Isolate this specimen →'}</button>`;
+  if(isPhone()) html+='<button type="button" class="co-link co-more" data-act="list">Show in the list →</button>';
+  return html;
+}
+function calloutLatLng(v){
+  if(v.kind==='stack') return {lat:v.lat,lng:v.lng};
+  const row=rowById(v.id); return row?rowLatLng(row):null;
+}
+function openCallout(v){
+  const at=calloutLatLng(v), html=calloutHtml(v);
+  if(!at||!html) return;
+  closeCallout();
+  const node=document.createElement('div'); node.innerHTML=html;
+  node.addEventListener('click',calloutClick);
+  const pad=panelInsets(), corner=map._controlCorners.topright;
+  if(isPhone()) pad.top=corner.offsetTop+4;   // the layer panels step aside while a callout is open
+  const popup=L.popup({minWidth:190,maxWidth:300,offset:[0,state.moveMode?-18:0],
+    autoPanPaddingTopLeft:[isPhone()?12:50,pad.top],autoPanPaddingBottomRight:[isPhone()?12:pad.right,30]})
+    .setLatLng(at).setContent(node);
+  Object.assign(callout,{popup,node,view:v,html});
+  popup.openOn(map);
+}
+map.on('popupopen popupclose',e=>map.getContainer().classList.toggle('callout-open',e.type==='popupopen'));
+function closeCallout(){ if(callout.popup){ map.closePopup(callout.popup); callout.popup=null; } }
+// after an edit, reload or filter change: update an open callout in place, or close it if its sighting is gone
+function refreshCallout(){
+  if(!callout.popup||!map.hasLayer(callout.popup)) return;
+  const at=calloutLatLng(callout.view), html=calloutHtml(callout.view);
+  if(!at||!html){ closeCallout(); return; }
+  callout.popup.options.autoPan=false;   // don't pull the map around
+  if(!callout.popup.getLatLng().equals(at)) callout.popup.setLatLng(at);
+  if(html!==callout.html){ callout.html=html; callout.node.innerHTML=html; callout.popup.update(); }
+}
+function calloutClick(e){
+  const b=e.target.closest('button'); if(!b) return;
+  if(b.dataset.go){ openSightingCallout(b.dataset.go); return; }
+  const row=rowById(callout.view.id), g=row&&specimenOf(row); if(!g) return;
+  closeCallout();
+  if(b.dataset.act==='list'){
+    if(currentTab()!=='sightings') setTab('sightings');
+    if(isPhone()) setView('data');   // show the list first: a hidden row can't be scrolled to
+    selectRow(row._id,true,true);
+  } else if(state.isolateKey===g.key) clearIsolate();
+  else isolateSpecimen(g);
 }
 
 /* ============================================================================
@@ -1917,7 +2065,11 @@ function highlightSpecimen(g,el){
   // centre on this animal's LATEST sighting (g.rows is ordered latest-first) and flash it
   const latest=g.rows[0];
   const llat=latest?parseFloat(latest[state.map.lat]):NaN, llng=latest?parseFloat(latest[state.map.lng]):NaN;
+  closeCallout();
   if(isFinite(llat)&&isFinite(llng)){
+    // open the callout once the map has settled, unless something else was picked meanwhile
+    const picked=state.specSel, open=()=>{ if(state.specSel===picked&&picked.has(latest._id)) openCallout({kind:'specimen',id:latest._id}); };
+    if(isPhone()) setTimeout(open,400); else map.once('moveend',open);
     map.setView([llat,llng],Math.max(map.getZoom(),16),{animate:true});
     flashPin(llat,llng);
   } else {
@@ -2000,7 +2152,7 @@ function redrawRelocArrows(x){
   for(let i=1;i<track.length;i++){
     const a=[track[i-1].lat,track[i-1].lng], b=[track[i].lat,track[i].lng];
     if(haversine(a,b)<1) continue;   // skip zero-length legs (same spot)
-    L.polyline([a,b],{color:col,weight:3,opacity:.9}).addTo(state.moveLayer);
+    L.polyline([a,b],{color:col,weight:3,opacity:.9,interactive:false}).addTo(state.moveLayer);
     drawArrowHead(a,b,col);
   }
   track.forEach((p,i)=>{
@@ -2085,19 +2237,24 @@ function findSpecimen(q){
   c.sort((a,b)=>String(a.id).localeCompare(String(b.id),undefined,{numeric:true}));
   return {match:c.length===1?c[0]:null,cands:c};
 }
+// space to leave so nothing lands under the search box (top-left) and the layer panel (top-right)
+function panelInsets(){
+  const sz=map.getSize(), cont=map.getContainer();
+  const tr=cont.querySelector('.leaflet-top.leaflet-right'), tl=cont.querySelector('.leaflet-top.leaflet-left');
+  const mob=findCtl.classList.contains('mob');
+  return {
+    right:mob?40:Math.min((tr?tr.offsetWidth:0)+30, sz.x*0.4),
+    // phone: the layer panels cover most of the top of the map, so use the clear strip below them
+    top:mob?Math.min((tr?tr.offsetTop+tr.offsetHeight:0)+24, sz.y-170)
+           :Math.min((tl?findCtl.offsetHeight:0)+30, sz.y*0.35)
+  };
+}
 function fitIsolated(){
   const g=state.isoGroup; if(!g) return;
   const pts=g.rows.map(r=>[parseFloat(r[state.map.lat]),parseFloat(r[state.map.lng])]).filter(p=>isFinite(p[0])&&isFinite(p[1]));
   if(!pts.length) return;
-  // keep the pins clear of the search box (top-left) and the layer panel (top-right)
-  const sz=map.getSize(), cont=map.getContainer();
-  const tr=cont.querySelector('.leaflet-top.leaflet-right'), tl=cont.querySelector('.leaflet-top.leaflet-left');
-  const mob=findCtl.classList.contains('mob');
-  const padR=mob?40:Math.min((tr?tr.offsetWidth:0)+30, sz.x*0.4);
-  // phone: the layer panels cover most of the top of the map, so fit into the clear strip below them
-  const padT=mob?Math.min((tr?tr.offsetTop+tr.offsetHeight:0)+24, sz.y-170)
-                :Math.min((tl?findCtl.offsetHeight:0)+30, sz.y*0.35);
-  const opts={paddingTopLeft:[50,padT],paddingBottomRight:[padR,40],maxZoom:17,animate:true};
+  const pad=panelInsets();
+  const opts={paddingTopLeft:[50,pad.top],paddingBottomRight:[pad.right,40],maxZoom:17,animate:true};
   if(pts.length===1) map.fitBounds([pts[0],pts[0]],opts);
   else map.fitBounds(pts,opts);
 }
@@ -2980,6 +3137,7 @@ function onTimeWindowChange(){
   });
 })();
 function persist(){
+  refreshCallout();
   persistPending();
   try{ localStorage.setItem('wsd_editor',JSON.stringify({
     headers:state.headers, map:state.map, sort:state.sort,
